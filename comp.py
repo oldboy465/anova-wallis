@@ -4,6 +4,7 @@ import pandas as pd
 import scipy.stats as stats
 import os
 import webbrowser
+from itertools import combinations
 
 # ==========================================
 # MODEL: Lógica de Dados e Regras de Negócio
@@ -48,7 +49,7 @@ class EstatisticaModel:
 
         grupos = [self.df[col].dropna().values for col in variaveis_selecionadas]
 
-        # 2. Teste de Normalidade (Shapiro-Wilk)
+        # 2. Teste de Normalidade Individual (Shapiro-Wilk)
         shapiro_results = []
         normalidade_met = True
         for col, data in zip(variaveis_selecionadas, grupos):
@@ -58,16 +59,16 @@ class EstatisticaModel:
             shapiro_results.append({'Variável': col, 'Estatística W': stat, 'p-valor': p, 'Normal?': 'Sim' if is_normal else 'Não'})
         self.resultados['Normalidade'] = pd.DataFrame(shapiro_results)
 
-        # 3. Teste de Homocedasticidade (Levene)
+        # 3. Teste de Homocedasticidade Geral (Levene Geral)
         stat_lev, p_lev = stats.levene(*grupos)
         homocedasticidade_met = p_lev > 0.05
         self.resultados['Homocedasticidade'] = pd.DataFrame([{
             'Estatística W': stat_lev, 
             'p-valor': p_lev, 
-            'Variâncias Iguais?': 'Sim' if homocedasticidade_met else 'Não'
+            'Variâncias Iguais? (Geral)': 'Sim' if homocedasticidade_met else 'Não'
         }])
 
-        # 4. Testes Comparativos (ANOVA / Kruskal-Wallis)
+        # 4. Testes Comparativos Gerais (ANOVA / Kruskal-Wallis)
         # ANOVA
         stat_anova, p_anova = stats.f_oneway(*grupos)
         self.resultados['ANOVA'] = pd.DataFrame([{'Estatística F': stat_anova, 'p-valor': p_anova}])
@@ -76,15 +77,47 @@ class EstatisticaModel:
         stat_kruskal, p_kruskal = stats.kruskal(*grupos)
         self.resultados['Kruskal-Wallis'] = pd.DataFrame([{'Estatística H': stat_kruskal, 'p-valor': p_kruskal}])
 
-        # 5. Relatório Interpretativo e Lógica de Decisão
+        # 5. Análise Post-Hoc (Comparações Múltiplas Pareadas individuais)
+        pares = list(combinations(variaveis_selecionadas, 2))
+        num_comparacoes = len(pares)
+        
+        posthoc_results = []
+        for var1, var2 in pares:
+            data1 = self.df[var1].dropna().values
+            data2 = self.df[var2].dropna().values
+            
+            # Levene Pareado (Descobre quais pares específicos são homogêneos)
+            stat_lev_pair, p_lev_pair = stats.levene(data1, data2)
+            
+            # T-Test Independente (Paramétrico) com Correção de Bonferroni
+            stat_t, p_t = stats.ttest_ind(data1, data2)
+            p_t_adj = min(p_t * num_comparacoes, 1.0) # Limita o teto do p-valor em 1.0
+            
+            # Mann-Whitney U (Não Paramétrico) com Correção de Bonferroni
+            stat_mw, p_mw = stats.mannwhitneyu(data1, data2)
+            p_mw_adj = min(p_mw * num_comparacoes, 1.0)
+            
+            posthoc_results.append({
+                'Par Comparado': f"{var1} x {var2}",
+                'Homogêneos entre si?': 'Sim' if p_lev_pair > 0.05 else 'Não',
+                'p-valor T-Test (Ajustado)': p_t_adj,
+                'Dif. Sig. Paramétrica?': 'Sim' if p_t_adj < 0.05 else 'Não',
+                'p-valor Mann-Whit. (Ajustado)': p_mw_adj,
+                'Dif. Sig. Não Paramétrica?': 'Sim' if p_mw_adj < 0.05 else 'Não'
+            })
+            
+        self.resultados['Post-Hoc_Pareado'] = pd.DataFrame(posthoc_results)
+
+        # 6. Relatório Interpretativo e Lógica de Decisão
         teste_ideal = "ANOVA (Paramétrico)" if (normalidade_met and homocedasticidade_met) else "Kruskal-Wallis (Não Paramétrico)"
         
         relatorio = [
             {"Critério": "Normalidade dos Dados", "Resultado": "Atingida" if normalidade_met else "Violada (Pelo menos um grupo não é normal)"},
-            {"Critério": "Homogeneidade das Variâncias (Homocedasticidade)", "Resultado": "Atingida" if homocedasticidade_met else "Violada (Variâncias heterogêneas)"},
+            {"Critério": "Homogeneidade das Variâncias (Geral)", "Resultado": "Atingida" if homocedasticidade_met else "Violada (Variâncias heterogêneas)"},
             {"Critério": "Teste Estatístico Recomendado", "Resultado": teste_ideal},
-            {"Critério": "Conclusão (p-valor ANOVA)", "Resultado": f"{p_anova:.5f} -> {'Diferença Significativa' if p_anova < 0.05 else 'Sem Diferença Significativa'}"},
-            {"Critério": "Conclusão (p-valor Kruskal)", "Resultado": f"{p_kruskal:.5f} -> {'Diferença Significativa' if p_kruskal < 0.05 else 'Sem Diferença Significativa'}"}
+            {"Critério": "Conclusão (p-valor ANOVA)", "Resultado": f"{p_anova:.5f} -> {'Diferença Significativa Geral' if p_anova < 0.05 else 'Sem Diferença Significativa Geral'}"},
+            {"Critério": "Conclusão (p-valor Kruskal)", "Resultado": f"{p_kruskal:.5f} -> {'Diferença Significativa Geral' if p_kruskal < 0.05 else 'Sem Diferença Significativa Geral'}"},
+            {"Critério": "Nota sobre o Post-Hoc", "Resultado": "Verifique a guia 'Post-Hoc_Pareado' para ver exatamente quais grupos diferem entre si."}
         ]
         self.resultados['Relatorio_Final'] = pd.DataFrame(relatorio)
 
